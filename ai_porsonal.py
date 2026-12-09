@@ -13,6 +13,7 @@ LLM_API_URL = os.environ.get("LLM_API_URL", "http://localhost:11434/api/chat")
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
 MODEL = os.environ.get("LLM_MODEL", "qwen2.5-coder:7b")
 
+
 # --- 1. Deterministic Tools ---
 
 def build_api_url(base_url: str, endpoint: str, params: dict = None) -> str:
@@ -21,6 +22,7 @@ def build_api_url(base_url: str, endpoint: str, params: dict = None) -> str:
     if params:
         full_url += "?" + urlencode(params)
     return full_url
+
 
 def get_internal_ref(module_name: str) -> str:
     """Maps project modules to internal file, Redis, or service references."""
@@ -31,6 +33,7 @@ def get_internal_ref(module_name: str) -> str:
         "researcher": "src/agents/researcher.py -> fetch_signals()",
     }
     return registry.get(module_name.lower(), f"Reference '{module_name}' not found in registry.")
+
 
 def wifi_helper(action: str, ssid: str = "", password: str = "") -> str:
     """Checks live Internet/DNS connectivity or generates a Wi-Fi config string."""
@@ -45,6 +48,7 @@ def wifi_helper(action: str, ssid: str = "", password: str = "") -> str:
     elif action == "generate":
         return f"WIFI:T:WPA;S:{ssid};P:{password};;"
     return "Invalid action. Use 'check' or 'generate'."
+
 
 TOOLS = [
     {
@@ -98,6 +102,7 @@ TOOL_MAP = {
     "get_internal_ref": get_internal_ref,
     "wifi_helper": wifi_helper,
 }
+
 
 # --- 2. Lightweight Chat UI ---
 
@@ -215,14 +220,17 @@ HTML_UI = """
 </html>
 """
 
+
 # --- 3. API Routes ---
 
 class Message(BaseModel):
     role: str
     content: str
 
+
 class ChatRequest(BaseModel):
     messages: list[Message]
+
 
 def call_llm(messages: list[dict], include_tools: bool = True) -> dict:
     headers = {"Content-Type": "application/json"}
@@ -239,60 +247,4 @@ def call_llm(messages: list[dict], include_tools: bool = True) -> dict:
 
     res = requests.post(LLM_API_URL, json=payload, headers=headers, timeout=60)
     res.raise_for_status()
-    return res.json()
-
-@app.get("/", response_class=HTMLResponse)
-def serve_ui():
-    return HTML_UI
-
-@app.get("/health")
-def health_check():
-    return {"status": "ok", "model": MODEL}
-
-@app.post("/chat")
-def chat_endpoint(req: ChatRequest):
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You are a fast internal developer assistant. Use your tools for URLs, "
-                "API endpoints, internal references, and Wi-Fi tasks. Write clean, "
-                "copy-ready code when asked for code."
-            ),
-        }
-    ] + [m.model_dump() for m in req.messages]
-
-    try:
-        data = call_llm(messages, include_tools=True)
-    except Exception as e:
-        return {"reply": f"LLM endpoint error ({LLM_API_URL}): {e}"}
-
-    msg = data.get("message", {})
-
-    if msg.get("tool_calls"):
-        messages.append(msg)
-        for call in msg["tool_calls"]:
-            fn_name = call.get("function", {}).get("name", "")
-            args = call.get("function", {}).get("arguments", {})
-            fn = TOOL_MAP.get(fn_name)
-            if not fn:
-                result = f"Error: Unknown tool '{fn_name}'."
-            else:
-                try:
-                    result = fn(**args)
-                except Exception as tool_err:
-                    result = f"Error executing '{fn_name}': {tool_err}"
-
-            messages.append({"role": "tool", "content": str(result)})
-
-        try:
-            final_data = call_llm(messages, include_tools=False)
-            return {"reply": final_data.get("message", {}).get("content", "No response generated.")}
-        except Exception as e:
-            return {"reply": f"LLM endpoint error after tool call: {e}"}
-
-    return {"reply": msg.get("content", "No response generated.")}
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8000))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    return res
