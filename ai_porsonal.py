@@ -247,4 +247,64 @@ def call_llm(messages: list[dict], include_tools: bool = True) -> dict:
 
     res = requests.post(LLM_API_URL, json=payload, headers=headers, timeout=60)
     res.raise_for_status()
-    return res
+    return res.json()
+
+
+@app.get("/", response_class=HTMLResponse)
+def serve_ui():
+    return HTML_UI
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok", "model": MODEL}
+
+
+@app.post("/chat")
+def chat_endpoint(req: ChatRequest):
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a fast internal developer assistant. Use your tools for URLs, "
+                "API endpoints, internal references, and Wi-Fi tasks. Write clean, "
+                "copy-ready code when asked for code."
+            ),
+        }
+    ] + [m.model_dump() for m in req.messages]
+
+    try:
+        data = call_llm(messages, include_tools=True)
+    except Exception as e:
+        return {"reply": f"LLM endpoint error ({LLM_API_URL}): {e}"}
+
+    msg = data.get("message", {})
+
+    if msg.get("tool_calls"):
+        messages.append(msg)
+        for call in msg["tool_calls"]:
+            fn_name = call.get("function", {}).get("name", "")
+            args = call.get("function", {}).get("arguments", {})
+            fn = TOOL_MAP.get(fn_name)
+            if not fn:
+                result = f"Error: Unknown tool '{fn_name}'."
+            else:
+                try:
+                    result = fn(**args)
+                except Exception as tool_err:
+                    result = f"Error executing '{fn_name}': {tool_err}"
+
+            messages.append({"role": "tool", "content": str(result)})
+
+        try:
+            final_data = call_llm(messages, include_tools=False)
+            return {"reply": final_data.get("message", {}).get("content", "No response generated.")}
+        except Exception as e:
+            return {"reply": f"LLM endpoint error after tool call: {e}"}
+
+    return {"reply": msg.get("content", "No response generated.")}
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run(app, host="0.0.0.0", port=port)
